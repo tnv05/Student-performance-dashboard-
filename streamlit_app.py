@@ -3,33 +3,47 @@ import pandas as pd
 import statsmodels.formula.api as smf
 import numpy as np
 
-# Cấu hình trang web
 st.set_page_config(page_title="Student Performance Dashboard", layout="wide")
 
 st.title("Academic Results")
 st.markdown("Statistical Project")
 
-# 1. KẾT NỐI DATABASE
+# 1. DATABASE CONNECTION
 try:
     conn = st.connection('mysql', type='sql')
     st.success("Connected to Database Successfully!")
 except Exception as e:
-    st.error(f"Error: {e}")
+    st.error(f"Error connecting to database: {e}")
     st.stop()
 
-# 2. TRUY VẤN DỮ LIỆU BẰNG SQL
-query = "SELECT * FROM student_performance;"
+# 2. LOAD DATA & CLEANING
+REQUIRED = ["G1", "G2", "G3", "studytime", "failures", "absences", "Medu", "Fedu", "sex", "school"]
 
-@st.cache_data
+@st.cache_data(ttl=600)
 def load_data():
-    return conn.query(query)
+    df = conn.query("SELECT * FROM student_performance;")
+    
+    #Check
+    missing = set(REQUIRED) - set(df.columns)
+    if missing:
+        raise ValueError(f"Missing columns in Database: {sorted(missing)}")
+    
+    #Delete _
+    text_cols = df.select_dtypes(include=["object", "string"]).columns
+    df[text_cols] = df[text_cols].apply(lambda s: s.str.strip())
+    
+    return df
 
-df = load_data()
+try:
+    df = load_data()
+except Exception as e:
+    st.error(f"Data Error: {e}")
+    st.stop()
 
-# 3. HIỂN THỊ GIAO DIỆN (Tabs)
+# 3. TABS
 tab1, tab2, tab3 = st.tabs(["Data", "Descriptive", "Inferential"])
 
-# TAB 1: Hiển thị dữ liệu
+# --- TAB 1: DATA ---
 with tab1:
     st.subheader("Preview Data")
     st.dataframe(df.head(100), use_container_width=True)
@@ -38,7 +52,7 @@ with tab1:
     total = conn.query(count_query).iloc[0]['total_students']
     st.info(f"Total Records in Database: **{total}**")
 
-# TAB 2: Thống kê mô tả
+# --- TAB 2: DESCRIPTIVE ---
 with tab2:
     st.subheader("Descriptive Statistics (SQL Query)")
     
@@ -57,72 +71,57 @@ with tab2:
     st.subheader("Score Distribution Chart G3")
     st.bar_chart(df['G3'].value_counts().sort_index(), color="#FF4B4B")
 
-# TAB 3: Hồi quy
+# --- TAB 3: INFERENTIAL ---
 with tab3:
     st.subheader("Inferential Statistics")
     
-    # 1. Tiền xử lý dữ liệu
-    df_clean = df[df['G3'] > 0].copy()
-    # Loại bỏ khoảng trắng thừa (đề phòng lỗi KeyError)
-    df_clean = df_clean.apply(lambda x: x.str.strip() if x.dtype == "object" else x)
     
-    # Tạo biến Dummy
-    df_encoded = pd.get_dummies(df_clean, columns=['sex', 'school'], drop_first=True)
+    data_model = df[df["G3"] > 0].copy()
+    st.info(f"Excluded G3 = 0 records. Total samples for modeling: **{len(data_model)}**")
+
+    #def 
+    BASE = "studytime + failures + absences + Medu + Fedu + C(sex) + C(school)"
     
-    st.info(f"Exclude G3 = 0. Total: **{len(df_encoded)}**")
+    def fit_models(data):
+        # Model A
+        a = smf.ols(f"G3 ~ G1 + G2 + {BASE}", data=data).fit()
+        # Model B
+        b = smf.ols(f"G3 ~ {BASE}", data=data).fit()
+        return a, b
 
-    # 2. Định nghĩa 2 Mô hình
-    formula_A = 'G3 ~ G1 + G2 + studytime + failures + absences + Medu + Fedu + sex_M + school_MS'
-    formula_B = 'G3 ~ studytime + failures + absences + Medu + Fedu + sex_M + school_MS'
+    def coef_table(model):
+        ci = model.conf_int()
+        return pd.DataFrame({
+            "Coef": model.params, 
+            "Std Err": model.bse,
+            "p-value": model.pvalues,
+            "CI 2.5%": ci[0], 
+            "CI 97.5%": ci[1]
+        })
 
-    # 3. Fit mô hình
+    def render_model(model, title):
+        st.markdown(f"### {title}")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("R-squared", f"{model.rsquared:.4f}")
+        c2.metric("Adj. R-squared", f"{model.rsquared_adj:.4f}")
+        c3.metric("AIC", f"{model.aic:.2f}")
+        st.write("**Coefficient:**")
+        st.dataframe(coef_table(model).style.format("{:.4f}"), use_container_width=True)
+
     try:
-        model_A = smf.ols(formula=formula_A, data=df_encoded).fit()
-        model_B = smf.ols(formula=formula_B, data=df_encoded).fit()
+        model_A, model_B = fit_models(data_model)
+        
+        tab3_A, tab3_B, tab3_Compare = st.tabs(["Model A (with G1/G2)", "Model B (No G1/G2)", "Compare"])
 
-        # 4. Giao diện hiển thị
-        tab3_A, tab3_B, tab3_Compare = st.tabs(["Model A (G1/G2)", "Model B (No G1/G2)", "Compare"])
-
-        # --- TAB MODEL A ---
         with tab3_A:
-            st.markdown("### Model A: Forecasting with G1, G2")
-            col1, col2, col3 = st.columns(3)
-            col1.metric("R-squared", f"{model_A.rsquared:.4f}")
-            col2.metric("Adj. R-squared", f"{model_A.rsquared_adj:.4f}")
-            col3.metric("AIC", f"{model_A.aic:.2f}")
-            
-            st.write("**Coefficient:**")
-            coef_df_A = pd.DataFrame({
-                'Coef': model_A.params,
-                'Std Err': model_A.bse,
-                'p-value': model_A.pvalues,
-                'CI 2.5%': model_A.conf_int()[0],
-                'CI 97.5%': model_A.conf_int()[1]
-            })
-            st.dataframe(coef_df_A.style.format("{:.4f}"), use_container_width=True)
+            render_model(model_A, "Model A: Forecasting with G1, G2")
 
-        # --- TAB MODEL B ---
         with tab3_B:
-            st.markdown("### Model B: Forecasting without G1, G2")
-            col1, col2, col3 = st.columns(3)
-            col1.metric("R-squared", f"{model_B.rsquared:.4f}")
-            col2.metric("Adj. R-squared", f"{model_B.rsquared_adj:.4f}")
-            col3.metric("AIC", f"{model_B.aic:.2f}")
-            
-            st.write("**Coefficient:**")
-            coef_df_B = pd.DataFrame({
-                'Coef': model_B.params,
-                'Std Err': model_B.bse,
-                'p-value': model_B.pvalues,
-                'CI 2.5%': model_B.conf_int()[0],
-                'CI 97.5%': model_B.conf_int()[1]
-            })
-            st.dataframe(coef_df_B.style.format("{:.4f}"), use_container_width=True)
+            render_model(model_B, "Model B: Forecasting without G1, G2")
 
-        # --- TAB SO SÁNH ---
         with tab3_Compare:
-            st.markdown("### Compare AIC / BIC between model A and model B")
-            st.write("Model with AIC/BIC **smallest**")
+            st.markdown("### Compare AIC / BIC between models")
+            st.write("Model with **smaller** AIC/BIC is preferred.")
             
             compare_df = pd.DataFrame({
                 'Requirements': ['R-squared', 'Adj. R-squared', 'AIC', 'BIC'],
@@ -131,7 +130,16 @@ with tab3:
             })
             st.table(compare_df)
             
+            # Nested F-test 
+            st.markdown("#### Nested F-test (Model A vs Model B)")
+            f_stat, p_val, _ = model_A.compare_f_test(model_B)
+            st.write(f"F-statistic = **{f_stat:.2f}**, p-value = **{p_val:.4g}**")
+            if p_val < 0.05:
+                st.success("The p-value < 0.05 indicates that Model A (with G1/G2) is significantly better at explaining the variance in G3 than Model B.")
+            else:
+                st.info("The p-value >= 0.05 indicates no significant difference between the two models. Model B might be preferred due to its simplicity.")
+            
             st.info("Discussion: Model A has a significantly higher R-squared value. Although Model B is less accurate in its predictions, it offers greater practical value by enabling early warnings for students right from the start of the term.")
 
     except Exception as e:
-        st.error(f"Error")
+        st.error(f"Error fitting models: {e}")
