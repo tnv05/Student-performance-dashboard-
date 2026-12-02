@@ -1,0 +1,11 @@
+# Môi trường ảo
+venv/
+env/
+__pycache__/
+*.pyc
+
+# File bảo mật 
+.streamlit/secrets.toml
+
+# File hệ thống
+.DS_Store

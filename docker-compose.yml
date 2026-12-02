@@ -1,0 +1,33 @@
+version: '3.8'
+
+services:
+  # Container 1: Database MySQL
+  db:
+    image: mysql:8.0
+    container_name: mysql_student_db
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: student_performance_db
+    ports:
+      - "3307:3306" # Map ra cổng 3307 ở máy thật để tránh trùng cổng 3306
+    volumes:
+      # Mount file stat.sql vào thư mục tự động chạy của MySQL
+      - ./stat.sql:/docker-entrypoint-initdb.d/stat.sql
+    healthcheck:
+      # Kiểm tra xem MySQL đã sẵn sàng nhận kết nối chưa
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-prootpassword"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Container 2: Streamlit App
+  app:
+    build: .
+    container_name: streamlit_app
+    ports:
+      - "8501:8501"
+    depends_on:
+      db:
+        condition: service_healthy # Đợi MySQL khởi động xong mới chạy App
+    volumes:
+      - .:/app # Mount code từ máy thật vào container để tự động cập nhật khi sửa code

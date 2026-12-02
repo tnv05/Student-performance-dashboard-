@@ -1,0 +1,7 @@
+streamlit
+pandas
+mysqlclient
+SQLAlchemy
+statsmodels
+scipy
+numpy
